@@ -3,6 +3,7 @@ import WebKit
 import UserNotifications
 import Security
 import SafariServices
+import Network
 
 /// 全屏 WebView 壳：webView 钉死 view 四边、不读安全区，
 /// 页面 window.innerHeight 等于整屏高度，底栏可真正贴到屏幕最底。
@@ -15,6 +16,8 @@ final class WebViewController: UIViewController {
     private var safariFallbackOpened = false
     /// 内网地址连不上时已经自动换过外网地址（反之亦然），同一个失败只换一次
     private var triedAlt = false
+    /// 外网这次已经补敲过一次门
+    private var didKnockRetry = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -95,15 +98,34 @@ final class WebViewController: UIViewController {
 
     func loadGateway() {
         triedAlt = false
+        didKnockRetry = false
+        // 先用网络类型判地址：光靠流量就是外网，别再去试内网地址等 15 秒白屏
+        DispatchQueue.global(qos: .userInitiated).async {
+            let cellular = NetCheck.isCellular()
+            DispatchQueue.main.async { [weak self] in
+                if cellular { GwConfig.setUseWan(true) }
+                self?.beginLoad()
+            }
+        }
+    }
+
+    private func beginLoad() {
         guard let url = GwConfig.buildURL() else { return }
-        startLoad(url)
+        if url.host == "gw.tb506.com" {
+            // 外网要先敲门，网关才会临时放开 8443
+            GwKnock.shared.knock { [weak self] in
+                guard let self = self, let u = GwConfig.buildURL() else { return }
+                self.startLoad(u)
+            }
+        } else {
+            startLoad(url)
+        }
     }
 
     private func startLoad(_ url: URL) {
         var req = URLRequest(url: url)
         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        // 内网地址在户外永远连不上，超时别等太久，好尽快切到外网地址
-        req.timeoutInterval = 15
+        req.timeoutInterval = 12
         removeErrorView()
         lastLoadFailed = false
         webView.load(req)
@@ -122,7 +144,20 @@ final class WebViewController: UIViewController {
         guard !triedAlt, let alt = GwConfig.altURL() else { return false }
         triedAlt = true
         GwConfig.setUseWan(!GwConfig.isWan())
-        startLoad(alt)
+        _ = alt
+        beginLoad()
+        return true
+    }
+
+    /// 外网这次失败：先补敲一次门（8443 只放开 30 分钟），还不行才交给 Safari 兜底
+    private func knockRetryIfWan() -> Bool {
+        guard webView.url?.host == "gw.tb506.com" || GwConfig.isWan() else { return false }
+        guard !didKnockRetry else { return false }
+        didKnockRetry = true
+        GwKnock.shared.knock { [weak self] in
+            guard let self = self, let u = GwConfig.buildURL() else { return }
+            self.startLoad(u)
+        }
         return true
     }
 
@@ -230,6 +265,7 @@ extension WebViewController: WKNavigationDelegate {
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         if switchToAltIfPossible(error) { return }
+        if knockRetryIfWan() { return }
         lastLoadFailed = true
         showErrorView(error.localizedDescription)
     }
@@ -239,9 +275,11 @@ extension WebViewController: WKNavigationDelegate {
         if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
         // 内网/外网地址一个连不上，先自动换另一个（户外用内网地址必然超时，反之在家用外网也可能不通）
         if switchToAltIfPossible(error) { return }
-        // WKWebView 拿不到客户端证书（-1206 / -1200）时，改用系统 Safari 内核打开同一地址，Safari 会自动带证书进门铃
+        // 外网：门只开 30 分钟，失败就补敲一次
+        if knockRetryIfWan() { return }
+        // 真证书都走不通（-1200/-1202/-1206）时，改用系统 Safari 内核敲门铃地址，它带客户端证书能进去
         if ns.domain == NSURLErrorDomain && (ns.code == NSURLErrorClientCertificateRequired || ns.code == NSURLErrorSecureConnectionFailed || ns.code == NSURLErrorServerCertificateUntrusted) {
-            if !safariFallbackOpened, let url = GwConfig.buildURL() {
+            if !safariFallbackOpened, let url = GwConfig.doorURL() {
                 safariFallbackOpened = true
                 presentSafari(url)
                 return
@@ -440,5 +478,77 @@ enum GwServerCert {
         var e: CFError?
         _ = SecTrustEvaluateWithError(trust, &e)
         return true
+    }
+}
+
+// MARK: - 敲门（外网临时放开 8443）
+
+/// 外网先打门铃 56873：带客户端证书的请求到达后，网关会临时放开本机 IP 的 8443（30 分钟）
+final class GwKnock: NSObject, URLSessionDataDelegate {
+    static let shared = GwKnock()
+    private lazy var session: URLSession = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
+
+    func knock(_ done: @escaping () -> Void) {
+        guard let u = GwConfig.doorURL() else {
+            DispatchQueue.main.async(execute: done)
+            return
+        }
+        var req = URLRequest(url: u)
+        req.timeoutInterval = 8
+        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        let t = session.dataTask(with: req) { _, _, _ in
+            DispatchQueue.main.async(execute: done)
+        }
+        t.resume()
+    }
+
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        answer(challenge, completionHandler)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        answer(challenge, completionHandler)
+    }
+
+    private func answer(_ challenge: URLAuthenticationChallenge,
+                        _ completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        let m = challenge.protectionSpace.authenticationMethod
+        if m == NSURLAuthenticationMethodServerTrust, let tr = challenge.protectionSpace.serverTrust {
+            // 门铃用的是自签混淆证书，这一步只是给网关看客户端证书，服务器证书一律接受
+            completionHandler(.useCredential, URLCredential(trust: tr))
+            return
+        }
+        if m == NSURLAuthenticationMethodClientCertificate, let c = GwClientCert.credential() {
+            completionHandler(.useCredential, c)
+            return
+        }
+        completionHandler(.performDefaultHandling, nil)
+    }
+}
+
+// MARK: - 网络类型判断
+
+enum NetCheck {
+    /// 只有蜂窝数据（没有 Wi-Fi / 有线）时为真：这种时候别再试内网地址
+    static func isCellular() -> Bool {
+        let monitor = NWPathMonitor()
+        let sem = DispatchSemaphore(value: 0)
+        var cellular = false
+        var once = false
+        monitor.pathUpdateHandler = { path in
+            if once { return }
+            once = true
+            cellular = path.status == .satisfied
+                && path.usesInterfaceType(.cellular)
+                && !path.usesInterfaceType(.wifi)
+                && !path.usesInterfaceType(.wiredEthernet)
+            sem.signal()
+        }
+        monitor.start(queue: DispatchQueue(label: "gw.netcheck"))
+        _ = sem.wait(timeout: .now() + 1.2)
+        monitor.cancel()
+        return cellular
     }
 }
