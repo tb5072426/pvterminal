@@ -554,7 +554,9 @@ final class GwKnock: NSObject, URLSessionDataDelegate {
                         _ completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         let m = challenge.protectionSpace.authenticationMethod
         if m == NSURLAuthenticationMethodServerTrust, let tr = challenge.protectionSpace.serverTrust {
-            // 门铃用的是自签混淆证书，这一步只是给网关看客户端证书，服务器证书一律接受
+            // 门铃用的是自签混淆证书：把内嵌的门铃证书设成唯一锚点，系统才会认这台服务器，
+            // 认了之后才会把客户端证书交出去（否则握手会卡在那里、门铃拿不到证书）
+            _ = GwServerCert.accept(tr)
             completionHandler(.useCredential, URLCredential(trust: tr))
             return
         }
