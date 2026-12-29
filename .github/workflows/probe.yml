@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
 
 jobs:
+  pub:
+    runs-on: ubuntu-latest
+    steps:
+      - run: uname -a; echo ubuntu-ok
   p15:
     runs-on: macos-15
-    steps:
-      - run: sw_vers; xcodebuild -version || true
-  p14:
-    runs-on: macos-14
     steps:
       - run: sw_vers
