@@ -321,21 +321,22 @@ final class GwClientCert {
         if tried { return cached }
         tried = true
         let q: [String: Any] = [
-            kSecClass as String: kSecClassCertificate,
+            kSecClass as String: kSecClassIdentity,
             kSecMatchLimit as String: kSecMatchLimitAll,
             kSecReturnRef as String: true
         ]
         var out: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess,
-              let list = out as? [SecCertificate] else { return nil }
-        for cert in list {
-            // 只认本机 CA 签的证书（其余 app 证书不动）
-            let sum = String(describing: SecCertificateCopySubjectSummary(cert) ?? "" as CFString)
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let raw = out else { return nil }
+        let arr = unsafeBitCast(raw, to: CFArray.self)
+        let n = CFArrayGetCount(arr)
+        if n <= 0 { return nil }
+        for i in 0..<n {
+            guard let p = CFArrayGetValueAtIndex(arr, i) else { continue }
+            let identity = unsafeBitCast(p, to: SecIdentity.self)
+            var certRef: SecCertificate?
+            guard SecIdentityCopyCertificate(identity, &certRef) == errSecSuccess, let cert = certRef else { continue }
+            let sum = (SecCertificateCopySubjectSummary(cert) as String?) ?? ""
             if sum.isEmpty { continue }
-            var idRef: CFTypeRef?
-            guard SecIdentityCreateWithCertificate(nil, cert, &idRef) == errSecSuccess,
-                  let idAny = idRef else { continue }
-            let identity = idAny as! SecIdentity
             cached = URLCredential(identity: identity, certificates: [cert], persistence: .none)
             return cached
         }
