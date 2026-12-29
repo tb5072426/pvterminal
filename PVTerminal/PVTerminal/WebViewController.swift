@@ -36,7 +36,6 @@ final class WebViewController: UIViewController {
         web.navigationDelegate = self
         web.uiDelegate = self
         web.allowsBackForwardNavigationGestures = false
-        web.contentInsetAdjustmentBehavior = .never
         web.scrollView.contentInset = .zero
         web.scrollView.scrollIndicatorInsets = .zero
         web.scrollView.contentInsetAdjustmentBehavior = .never
