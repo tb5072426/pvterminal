@@ -14,10 +14,10 @@ final class WebViewController: UIViewController {
     private var lastLoadFailed = false
     private var didLoadOnce = false
     private var safariFallbackOpened = false
-    /// 内网地址连不上时已经自动换过外网地址（反之亦然），同一个失败只换一次
+    /// 内网/外网首段已经换过一次，免得再次自切
     private var triedAlt = false
-    /// 外网这次已经补敲过一次门
-    private var didKnockRetry = false
+    /// 外网第几段：0 = IPv4（tb506.com），1 = IPv6 兜底（gw.tb506.com）
+    private var wanStage = 0
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -98,8 +98,8 @@ final class WebViewController: UIViewController {
 
     func loadGateway() {
         triedAlt = false
-        didKnockRetry = false
-        // 先用网络类型判地址：光靠流量就是外网，别再去试内网地址等 15 秒白屏
+        wanStage = 0
+        // 先用网络类型判地址：光靠流量就是外网，别再去试内网地址等超时
         DispatchQueue.global(qos: .userInitiated).async {
             let cellular = NetCheck.isCellular()
             DispatchQueue.main.async { [weak self] in
@@ -110,15 +110,23 @@ final class WebViewController: UIViewController {
     }
 
     private func beginLoad() {
+        if GwConfig.isWan() {
+            loadWanStage()
+            return
+        }
         guard let url = GwConfig.buildURL() else { return }
-        if url.host == "gw.tb506.com" {
-            // 外网要先敲门，网关才会临时放开 8443
-            GwKnock.shared.knock { [weak self] in
-                guard let self = self, let u = GwConfig.buildURL() else { return }
-                self.startLoad(u)
-            }
-        } else {
-            startLoad(url)
+        startLoad(url)
+    }
+
+    /// 外网分两段：先 IPv4（tb506.com 只有 A 记录），打不开再 IPv6（gw.tb506.com 双栈）
+    private func loadWanStage() {
+        let useV6 = wanStage == 1
+        let page = useV6 ? GwConfig.wanV6URL() : GwConfig.buildURL(wan: true)
+        guard let target = page else { return }
+        // 外网要先敲门，网关才会临时放开 8443
+        GwKnock.shared.knock(GwConfig.doorURL(useV6: useV6)) { [weak self] in
+            guard let self = self else { return }
+            self.startLoad(target)
         }
     }
 
@@ -141,23 +149,19 @@ final class WebViewController: UIViewController {
                          NSURLErrorDNSLookupFailed, NSURLErrorSecureConnectionFailed,
                          NSURLErrorClientCertificateRequired]
         guard retryable.contains(ns.code) else { return false }
-        guard !triedAlt, let alt = GwConfig.altURL() else { return false }
+        guard !triedAlt, GwConfig.altURL() != nil else { return false }
         triedAlt = true
         GwConfig.setUseWan(!GwConfig.isWan())
-        _ = alt
+        wanStage = 0
         beginLoad()
         return true
     }
 
-    /// 外网这次失败：先补敲一次门（8443 只放开 30 分钟），还不行才交给 Safari 兜底
-    private func knockRetryIfWan() -> Bool {
-        guard webView.url?.host == "gw.tb506.com" || GwConfig.isWan() else { return false }
-        guard !didKnockRetry else { return false }
-        didKnockRetry = true
-        GwKnock.shared.knock { [weak self] in
-            guard let self = self, let u = GwConfig.buildURL() else { return }
-            self.startLoad(u)
-        }
+    /// 外网首段（IPv4）失败 → 换 IPv6 兜底再试一次；IPv6 也失败就不再重试，交给调用方兜底
+    private func advanceWanStage() -> Bool {
+        guard GwConfig.isWan(), wanStage == 0 else { return false }
+        wanStage = 1
+        loadWanStage()
         return true
     }
 
@@ -265,7 +269,7 @@ extension WebViewController: WKNavigationDelegate {
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         if switchToAltIfPossible(error) { return }
-        if knockRetryIfWan() { return }
+        if advanceWanStage() { return }
         lastLoadFailed = true
         showErrorView(error.localizedDescription)
     }
@@ -275,11 +279,11 @@ extension WebViewController: WKNavigationDelegate {
         if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
         // 内网/外网地址一个连不上，先自动换另一个（户外用内网地址必然超时，反之在家用外网也可能不通）
         if switchToAltIfPossible(error) { return }
-        // 外网：门只开 30 分钟，失败就补敲一次
-        if knockRetryIfWan() { return }
-        // 真证书都走不通（-1200/-1202/-1206）时，改用系统 Safari 内核敲门铃地址，它带客户端证书能进去
+        // 外网先 IPv4：不通就换 IPv6 兜底再试一次
+        if advanceWanStage() { return }
+        // 两段真证书都走不通（-1200/-1202/-1206）时，改用系统 Safari 内核敲门铃地址，它带客户端证书能进去
         if ns.domain == NSURLErrorDomain && (ns.code == NSURLErrorClientCertificateRequired || ns.code == NSURLErrorSecureConnectionFailed || ns.code == NSURLErrorServerCertificateUntrusted) {
-            if !safariFallbackOpened, let url = GwConfig.doorURL() {
+            if !safariFallbackOpened, let url = GwConfig.doorURL(useV6: true) {
                 safariFallbackOpened = true
                 presentSafari(url)
                 return
@@ -488,8 +492,8 @@ final class GwKnock: NSObject, URLSessionDataDelegate {
     static let shared = GwKnock()
     private lazy var session: URLSession = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
 
-    func knock(_ done: @escaping () -> Void) {
-        guard let u = GwConfig.doorURL() else {
+    func knock(_ door: URL?, _ done: @escaping () -> Void) {
+        guard let u = door else {
             DispatchQueue.main.async(execute: done)
             return
         }
