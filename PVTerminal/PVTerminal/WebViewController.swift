@@ -13,6 +13,8 @@ final class WebViewController: UIViewController {
     private var lastLoadFailed = false
     private var didLoadOnce = false
     private var safariFallbackOpened = false
+    /// 内网地址连不上时已经自动换过外网地址（反之亦然），同一个失败只换一次
+    private var triedAlt = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -92,12 +94,36 @@ final class WebViewController: UIViewController {
     // MARK: - 加载
 
     func loadGateway() {
+        triedAlt = false
         guard let url = GwConfig.buildURL() else { return }
+        startLoad(url)
+    }
+
+    private func startLoad(_ url: URL) {
         var req = URLRequest(url: url)
         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        // 内网地址在户外永远连不上，超时别等太久，好尽快切到外网地址
+        req.timeoutInterval = 15
         removeErrorView()
         lastLoadFailed = false
         webView.load(req)
+    }
+
+    /// 连不上就自动换另一个地址（在家用内网、在外面用外网，一个不通换另一个），换过一次才算真失败。
+    /// 换了就记住这次能用的是哪个，下次打开直接用。
+    private func switchToAltIfPossible(_ error: Error) -> Bool {
+        let ns = error as NSError
+        guard ns.domain == NSURLErrorDomain else { return false }
+        let retryable = [NSURLErrorTimedOut, NSURLErrorCannotConnectToHost, NSURLErrorCannotFindHost,
+                         NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost,
+                         NSURLErrorDNSLookupFailed, NSURLErrorSecureConnectionFailed,
+                         NSURLErrorClientCertificateRequired]
+        guard retryable.contains(ns.code) else { return false }
+        guard !triedAlt, let alt = GwConfig.altURL() else { return false }
+        triedAlt = true
+        GwConfig.setUseWan(!GwConfig.isWan())
+        startLoad(alt)
+        return true
     }
 
     func refreshIfNeeded() {
@@ -195,6 +221,7 @@ extension WebViewController: WKNavigationDelegate {
         completionHandler(.performDefaultHandling, nil)
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        if switchToAltIfPossible(error) { return }
         lastLoadFailed = true
         showErrorView(error.localizedDescription)
     }
@@ -202,6 +229,8 @@ extension WebViewController: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         let ns = error as NSError
         if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
+        // 内网/外网地址一个连不上，先自动换另一个（户外用内网地址必然超时，反之在家用外网也可能不通）
+        if switchToAltIfPossible(error) { return }
         // WKWebView 拿不到客户端证书（-1206 / -1200）时，改用系统 Safari 内核打开同一地址，Safari 会自动带证书进门铃
         if ns.domain == NSURLErrorDomain && (ns.code == NSURLErrorClientCertificateRequired || ns.code == NSURLErrorSecureConnectionFailed) {
             if !safariFallbackOpened, let url = GwConfig.buildURL() {
