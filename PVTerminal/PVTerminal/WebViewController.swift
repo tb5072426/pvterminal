@@ -210,6 +210,14 @@ extension WebViewController: WKNavigationDelegate {
     // MARK: 外网门铃端口要客户端证书（mTLS），Safari 会自动选，WKWebView 必须自己答
     func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge,
                  completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        // 门铃链路是自签证书（名字还是故意混淆的 local-gw），系统不认；这里用内置证书钉住，校验通过就直接接受握手
+        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+           let trust = challenge.protectionSpace.serverTrust, GwServerCert.accept(trust) {
+            let cred = URLCredential(trust: trust)
+            challenge.sender?.use(cred, for: challenge)
+            completionHandler(.useCredential, cred)
+            return
+        }
         if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodClientCertificate {
             if let cred = GwClientCert.credential() {
                 completionHandler(.useCredential, cred)
@@ -232,7 +240,7 @@ extension WebViewController: WKNavigationDelegate {
         // 内网/外网地址一个连不上，先自动换另一个（户外用内网地址必然超时，反之在家用外网也可能不通）
         if switchToAltIfPossible(error) { return }
         // WKWebView 拿不到客户端证书（-1206 / -1200）时，改用系统 Safari 内核打开同一地址，Safari 会自动带证书进门铃
-        if ns.domain == NSURLErrorDomain && (ns.code == NSURLErrorClientCertificateRequired || ns.code == NSURLErrorSecureConnectionFailed) {
+        if ns.domain == NSURLErrorDomain && (ns.code == NSURLErrorClientCertificateRequired || ns.code == NSURLErrorSecureConnectionFailed || ns.code == NSURLErrorServerCertificateUntrusted) {
             if !safariFallbackOpened, let url = GwConfig.buildURL() {
                 safariFallbackOpened = true
                 presentSafari(url)
@@ -400,4 +408,39 @@ final class GwClientCert {
         return nil
     }
 }
+
+// 门铃服务器证书（自签 CN=local-gw，名字故意与 tb506.com 无关）：只认这一张
+enum GwServerCert {
+    static let b64 = [
+        "MIIDHDCCAgSgAwIBAgIUZ8pX3i07+ui3Io2wh2fsFoLblKMwDQYJKoZIhvcNAQELBQAwEzERMA8GA1UEAwwIbG9jYWwtZ3cwHhcNMjYxMjI0MjAxMzQyWhcN"
+        "MzYxMjIxMjAxMzQyWjATMREwDwYDVQQDDAhsb2NhbC1ndzCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBANCTaKdytrOeNSCECS6+K2lrtUrM0vEh"
+        "os9V92YVlON1vBjNzag5JaP0QamlNcF2fWhi7t6b8+XyGe5rivnK3JEdu00EQCr0ie6hawmYuISpUgWRB3dIEjTuyVGIWEklEwFdSPqPfNiLTyDjfhgv+Wa+"
+        "5ZsyevwbJwGI9Jccms6dEZ+1dZxyQX9JLBbNW5U3hOZvVMCCdWjuV9pcMK3y8dnIN9EJogxKYryJrfsq7bkgKbjBc5wVLdwJURrxtCqf0ggOcw2ohZPkqJMu"
+        "YoznKbBBuFoZPuQZcsbZqc1pYXJgduB8aNlqb/grmaYZ2DaURnr/UmSOA3CCiyEvAEyqM38CAwEAAaNoMGYwHQYDVR0OBBYEFBm+FPhA7AXQ9BOBjawNsD7t"
+        "cVtaMB8GA1UdIwQYMBaAFBm+FPhA7AXQ9BOBjawNsD7tcVtaMA8GA1UdEwEB/wQFMAMBAf8wEwYDVR0RBAwwCoIIbG9jYWwtZ3cwDQYJKoZIhvcNAQELBQAD"
+        "ggEBAGeFmEgs+QGoEVaD60KQrb6Diuh9ku53lF1xaLJb+Gw7ex/HV/vhIh1IzPRuBuu7IiZlfZrdE7jt+T+yq0uyorYLZNgScu4xzCLdO9GXl7ca50Ck1Mca"
+        "HruFq5PmZBSk6tejsWgjO0VuWKKkW/VTw7upaNo6PosoAXckv8bS1lYsc66NSSkYNe56Ry1HoZZuEvjSYgX69rqpeGeqLXieojPRYgALlMHrpvrmz8cucf3n"
+        "dH4ls0RSBh53k2lwn+4k49KXuwUWzgbDHLI6Z8RQ+9RxddJcXHFOyURpBacBtKvAcNnB72bKOe9oyOaFXur4ICRK1XKv4Tf7n6AHLEW6Q/I="
+    ].joined()
+
+    static var pinned: SecCertificate? {
+        guard let d = Data(base64Encoded: b64) else { return nil }
+        return SecCertificateCreateWithData(nil, d as CFData)
+    }
+
+    static func accept(_ trust: SecTrust) -> Bool {
+        guard let p = pinned, SecTrustGetCertificateCount(trust) > 0,
+              let leaf = SecTrustGetCertificateAtIndex(trust, 0),
+              (SecCertificateCopyData(leaf) as Data) == (SecCertificateCopyData(p) as Data)
+        else { return false }
+        let pol = SecPolicyCreateSSL(true, nil)
+        SecTrustSetPolicies(trust, [pol] as CFArray)
+        SecTrustSetAnchorCertificates(trust, [p] as CFArray)
+        SecTrustSetAnchorCertificatesOnly(trust, true)
+        var e: CFError?
+        _ = SecTrustEvaluateWithError(trust, &e)
+        return true
+    }
+}
+
 
