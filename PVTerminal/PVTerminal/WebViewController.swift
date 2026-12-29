@@ -311,35 +311,64 @@ final class GwLocalNotifier: NSObject, WKScriptMessageHandler, UNUserNotificatio
 
 // MARK: - 外网 mTLS 客户端证书
 
-/// Safari 会自动把「PVGW Client CA」签发的客户端证书发给门铃端口，
-/// WKWebView 不会，得从钥匙串里取到这张身份自己应答握手。
+/// App 自带的客户端身份（网关注册名 PVTApp），不再依赖手机里安装的证书描述文件。
+/// Safari 会自动把「PVGW Client CA」签发的客户端证书发给门铃端口，WKWebView 不会，
+/// 所以这里把证书直接打进 App，握手时自己应答。
 final class GwClientCert {
+    private static let p12Pass = "pvgwapp2026"
+    private static let p12B64 =
+            "MIIKfwIBAzCCCjUGCSqGSIb3DQEHAaCCCiYEggoiMIIKHjCCBIoGCSqGSIb3DQEHBqCCBHswggR3AgEAMIIEcAYJKoZIhvcNAQcBMF8GCSqGSIb3DQEFDTBS" +
+            "MDEGCSqGSIb3DQEFDDAkBBDZWZ7wRFIR4AQGlK7pFZzYAgIIADAMBggqhkiG9w0CCQUAMB0GCWCGSAFlAwQBKgQQGWJn/EXrpHEWICB4A17v64CCBADIeJJC" +
+            "uvEgRIpYdMcUELGqqIG7Ty19LAAf+jwGYCx9M7hT7M3L/gjS5YTV93AxAkVQWbka2GByFb3D9Rd2kRsxJLM/l2uGA11g7B/l6gW6+AfjgkhcwUxppfDxAtzs" +
+            "hyGiKn087cmXiSHdpIORNWTjqHjnIMxXmFpc4tFQYVHP6Wp0lNu7aMmKTAV3AexuyH/cHyX3skX22BUsczib+v9NKjQ9PY7WRZabVyP0V8Y6MiDxsFhn6rhA" +
+            "QC+YBjbUkCny2OzFJhr+mG/EpVocSp7TOAdkRkizsX8ef1jSMwQeivmw+j6rNsw/Y+7yYWhbqY9mcxmaeExqolNKHQdKLCWPWrpj4RM36P2ilcU5JAhvmv/Z" +
+            "YcHk0Zsf6jzf78DlLAT/dlECDs5u7TGr9KiUTIOSq2VZoVI59ubeW4xDuZFi9DI4GfSESXgqS2yluT3SxBJdoKBBaKlTPg+LCs35qDmAjn1794uJ58q/I4Lc" +
+            "a47vJLViz5pABJb2iH4NlP9wXD2aZnoDq5BvFLkdrqM8oqbvAsHp09DRNDWF+P0X1IjDtRuNjCHH2OrMHZmvK9amac4fEE+RfALPJnIcMHwcEGR3TGrIar5H" +
+            "/zpN8nwF5A7AiYs+fuimwV5BzM4wMx6WN9UICXzzCtcz3ZPueG5Eq0gidg2wUSFJAWzw7mCR68QpHUM5//+EKNlRGw0xLbRKS67vshA/DqrNJRZgH5w4ZXo/" +
+            "jvLzdHYAVUR5U6G/BIQjUScJikH6ifYl82wNCayDngSKEG4OiKoOdRXahgAfKKJlWO97kAvNojnxRvyN/jfiV0EGAh0LlTWKeeRFpD4lEaUXyuicZ+opLmLg" +
+            "aMaEIT//oooBaQEzBKwYqGryolvNkTVzhJjzw0sc8cvjrMONzvWdqbaY2KqXM2TZO7pdt4aVzuh3M3FkXF1JTry1EfRAmD6sG38FAsu7ga8WYCJmuYQokTrP" +
+            "xSX1QLFzT2TbzzLwKpYx+J4/6Dko+pn1bX23NT+nku9OO6cdWIOq9s++WauOBhWx8lgKZQm9NLgRcr40WwSVPw5YTm3cAKleZRA4XyxNmhks1W74gfPCJK/Y" +
+            "FEAvl071R8hZG9igTM3+Ud+aVt9Nb76Be9bvhqkDH561uCDh8C2rGaUXATgqxy3TRxot8zpwG4M8ZLtzjpvefgBaXCmBx/YeK93tg8qdtJUWbCkQyYvO270X" +
+            "Na76Ro+rUW8IW3ngYmj4Pyhu8Ig3IEdT/cSM9p0DUilmtH4361ahdHD1n0Dk1+UxCoZEf8uTSx6KvBsjYnpntiFff4VhgEyZ1urRUhp1QbMIMFk6fKXkGGDA" +
+            "kFmrqvr9NpCIvYRxAzEZoaS5xfd2SKnS/b0vBmesMIIFjAYJKoZIhvcNAQcBoIIFfQSCBXkwggV1MIIFcQYLKoZIhvcNAQwKAQKgggU5MIIFNTBfBgkqhkiG" +
+            "9w0BBQ0wUjAxBgkqhkiG9w0BBQwwJAQQk5T3p6ngF2myRo8LHya2SgICCAAwDAYIKoZIhvcNAgkFADAdBglghkgBZQMEASoEENjwVacXXNCQ6eU+JBVzFpEE" +
+            "ggTQx4zVdi7qO/PE2quroSDM77XSUbKRK+sMiJdAp/uV+Y7j/piTdE3T1yVsvkrb/qeAnwBVfWzyJymvM+/HN4k4m9wF3IUec/ZIpN4i98/c8ESnJqYJ8PjD" +
+            "Eb9kkRn4puOoDunm+Pcuw3PbXLzpGkfOd4fJWs9PT/tcON/JVTLPz62bgU8eZDXpbbKd+2l0FQgLIsILDDFf6EamHRqGOheqvQ2o4/itjH6DoeORlWDY9R+V" +
+            "+ZQnxGkSsqFBHdovCOIMNtjaY5d85jXdMvAwkzsjMEhGh2YBJKtqFD1+Uja77pWJuei41Jx0Lf71RbJqC7QVZCf86Fjk3Njh6vVwxvmf8QIDY9BLHBGkTIuc" +
+            "OIOELxY5bcNKLQhmRPikcL9nG6lGBjli3T73j963zyIPIBPBETVBNeMj2Sx98ETChF6Ntqgm2i/CDFBU3A32O+dHtquBpFQPajRTPjCa/qcz0eVBNPam1JyX" +
+            "CPhN/e7fKGyGXHCUdLgWNpBhzK2iLlDA7vu5MRhPxEUgkC7GKBeFfsxjvnUaEkIf9Lgf7lq1Nbfszcr68+Lq5J1eGeiXze/fMOSuwnPmviGewDRt/gnupizq" +
+            "mHHIdxt4rKzPL1j+ViAgN9S3JkwFk76SV2c0raXY4pGvpMSEgDqZeFUXhW9GO97v9cxH3PTEmcWNqciHx2Pn3BmcBmqQyPPi6k9zq2ySdFJu1VqtA5HKvIxt" +
+            "MrM9qyjt0VF1i5T5wSuiGWy2i6ExyPgIeDB/t/nHSiPQxAhT29pfwTwDkmK+Xco7FvyhfCw0xtYp66AtkjdxzU4dOARTfEPnnGWSPuPokgyuZn8fY+gmDN2M" +
+            "taLTiodt+XGc2BQgETC9NEGxAQFNRjml3gujSY7GkJqaoDgh5QeMnCCXpjFEq1igslGru8hsJ6uXTfeFfHh/Hz4KiOnPBf2dvIx8NWNmpQGw8nbmJVQBG11O" +
+            "L7ZCzGnGedqxN/pRfG+elcWdb8NxGJr6wDUwqeEjmwh/e0uA9GGxdxgMinhTNf9NP5mGjhsQBQ2e1mzu2LI8BWZu0dW3Kv1ptJt74Ty1G2VD39QQCSRne6MS" +
+            "hPKk+ykEk4obDVE66ZRHNPo+rruiv54iAvIjvFolh4vvls80UWycVHm0L+NPgPNd4VpUucViv8N8+k/IlDJ+BwLeMvW+81A6Baar84LW5qHUPtB7CBELmGHI" +
+            "/hr5Xk4gT4Cl75baik/VTd3Q4OZBh5dscDQhabwLFj6CYrZvXFaa/dYED3aiPM090IE2rEXUXlCIgSdAF2IH/7ZEW+1VWgdxxHzIWqP41rjcvlAAElLk3Nww" +
+            "d6WAzh7RvieAnncyicCovQfMQI1DtiSQ0jnw8vGZjjnrPT05tNnZvarmvjE+auDHnsf1CWl5yElPMgbK6EUkq1JJc2ruCaWNhBK9tPh0MO2wj2YtgY4cjcti" +
+            "GFi0TML3hQPWq5kapWolz4mD+/EOoYSc4ci+asLP/wlOYGhtmLvI9hKIsxCynhUnKws0SaUDcUHxUQfbrxu/lOesdHOHCCvmAScop0w/3QJ1yvV7uX1WBlsk" +
+            "s4NPILREr+o9ae0vJRwNaPmqnegA0loGrcc/6xF5Tg5l8Mo+TItVaoP/hLSG+bDG9xxhGuBlFj2SCpbBy9Q4JVwxJTAjBgkqhkiG9w0BCRUxFgQUCVUxakhi" +
+            "6qeiFyGlsNtEVPeQnRcwQTAxMA0GCWCGSAFlAwQCAQUABCBTH5qBq7LqR1RoFTlfCv+3deYu4uOIduajUDLtBkDPWgQIEwhMRCEaVhkCAggA"
+
     private static var cached: URLCredential?
     private static var tried = false
 
     static func credential() -> URLCredential? {
         if tried { return cached }
         tried = true
-        let q: [String: Any] = [
-            kSecClass as String: kSecClassIdentity,
-            kSecMatchLimit as String: kSecMatchLimitAll,
-            kSecReturnRef as String: true
-        ]
-        var out: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let raw = out else { return nil }
-        let arr = unsafeBitCast(raw, to: CFArray.self)
-        let n = CFArrayGetCount(arr)
-        if n <= 0 { return nil }
-        for i in 0..<n {
-            guard let p = CFArrayGetValueAtIndex(arr, i) else { continue }
-            let identity = unsafeBitCast(p, to: SecIdentity.self)
+        guard let data = Data(base64Encoded: p12B64) else { return nil }
+        let opts: [String: Any] = [kSecImportExportPassphrase as String: p12Pass]
+        var out: CFArray?
+        let st = SecPKCS12Import(data as CFData, opts as CFDictionary, &out)
+        if st != errSecSuccess { return nil }
+        guard let list = out as? [[String: Any]] else { return nil }
+        for item in list {
+            guard let idAny = item[kSecImportItemIdentity as String] else { continue }
+            let identity = idAny as! SecIdentity
             var certRef: SecCertificate?
             guard SecIdentityCopyCertificate(identity, &certRef) == errSecSuccess, let cert = certRef else { continue }
-            let sum = (SecCertificateCopySubjectSummary(cert) as String?) ?? ""
-            if sum.isEmpty { continue }
             cached = URLCredential(identity: identity, certificates: [cert], persistence: .none)
             return cached
         }
         return nil
     }
 }
+
