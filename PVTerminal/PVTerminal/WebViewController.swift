@@ -270,11 +270,17 @@ extension WebViewController: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge,
                  completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         // 门铃链路是自签证书（名字还是故意混淆的 local-gw），系统不认；这里用内置证书钉住，校验通过就直接接受握手
+        // 门铃和 8443 现在都用 Let's Encrypt 真证书：默认交给系统信任（跟 Safari 一样），
+        // 只有设置里勾了「固定内置门铃证书」才用内嵌的自签证书钉住。
         if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-           let trust = challenge.protectionSpace.serverTrust, GwServerCert.accept(trust) {
-            let cred = URLCredential(trust: trust)
-            challenge.sender?.use(cred, for: challenge)
-            completionHandler(.useCredential, cred)
+           let trust = challenge.protectionSpace.serverTrust {
+            if GwConfig.pinServerTrust(), GwServerCert.accept(trust) {
+                let cred = URLCredential(trust: trust)
+                challenge.sender?.use(cred, for: challenge)
+                completionHandler(.useCredential, cred)
+            } else {
+                completionHandler(.performDefaultHandling, nil)
+            }
             return
         }
         if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodClientCertificate {
@@ -448,26 +454,107 @@ final class GwClientCert {
             "6qeiFyGlsNtEVPeQnRcwQTAxMA0GCWCGSAFlAwQCAQUABCBTH5qBq7LqR1RoFTlfCv+3deYu4uOIduajUDLtBkDPWgQIEwhMRCEaVhkCAggA"
 
     private static var cached: URLCredential?
-    private static var tried = false
 
-    static func credential() -> URLCredential? {
-        if tried { return cached }
-        tried = true
-        guard let data = Data(base64Encoded: p12B64) else { return nil }
-        let opts: [String: Any] = [kSecImportExportPassphrase as String: p12Pass]
+    // Keychain 里放的「App 内导入」证书，优先于内置证书：证书换了直接在 App 里导入就行，不用重打包
+    private static let kcService = "com.jjisrog.pvterminal.cert"
+    private static let kcItem = "p12"
+    private static let kcPass = "pass"
+
+    private static func kcQuery(_ account: String, _ extra: [String: Any] = [:]) -> [String: Any] {
+        var q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                kSecAttrService as String: kcService,
+                                kSecAttrAccount as String: account]
+        for (k, v) in extra { q[k] = v }
+        return q
+    }
+
+    private static func kcRead(_ account: String) -> Data? {
+        var item: CFTypeRef?
+        let st = SecItemCopyMatching(kcQuery(account, [kSecReturnData as String: true,
+                                                      kSecMatchLimit as String: kSecMatchLimitOne]) as CFDictionary, &item)
+        guard st == errSecSuccess, let d = item as? Data else { return nil }
+        return d
+    }
+
+    private static func kcWrite(_ account: String, _ data: Data) {
+        SecItemDelete(kcQuery(account) as CFDictionary)
+        var q = kcQuery(account)
+        q[kSecValueData as String] = data
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        SecItemAdd(q as CFDictionary, nil)
+    }
+
+    static func importedExists() -> Bool { kcRead(kcItem) != nil }
+
+    /// 导入 .p12（口令一起存 Keychain，之后自动用）
+    @discardableResult
+    static func importP12(_ data: Data, passphrase: String) -> Bool {
         var out: CFArray?
-        let st = SecPKCS12Import(data as CFData, opts as CFDictionary, &out)
-        if st != errSecSuccess { return nil }
-        guard let list = out as? [[String: Any]] else { return nil }
+        let st = SecPKCS12Import(data as CFData, [kSecImportExportPassphrase as String: passphrase] as CFDictionary, &out)
+        guard st == errSecSuccess, let list = out as? [[String: Any]],
+              list.contains(where: { $0[kSecImportItemIdentity as String] != nil }) else { return false }
+        kcWrite(kcItem, data)
+        kcWrite(kcPass, Data(passphrase.utf8))
+        cached = nil
+        return true
+    }
+
+    static func clearImported() {
+        SecItemDelete(kcQuery(kcItem) as CFDictionary)
+        SecItemDelete(kcQuery(kcPass) as CFDictionary)
+        cached = nil
+    }
+
+    private static func importedIdentity() -> SecIdentity? {
+        guard let data = kcRead(kcItem) else { return nil }
+        let pass = kcRead(kcPass).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        var out: CFArray?
+        guard SecPKCS12Import(data as CFData, [kSecImportExportPassphrase as String: pass] as CFDictionary, &out) == errSecSuccess,
+              let list = out as? [[String: Any]] else { return nil }
         for item in list {
-            guard let idAny = item[kSecImportItemIdentity as String] else { continue }
-            let identity = idAny as! SecIdentity
-            var certRef: SecCertificate?
-            guard SecIdentityCopyCertificate(identity, &certRef) == errSecSuccess, let cert = certRef else { continue }
-            cached = URLCredential(identity: identity, certificates: [cert], persistence: .none)
-            return cached
+            if let any = item[kSecImportItemIdentity as String] { return (any as! SecIdentity) }
         }
         return nil
+    }
+
+    private static func embeddedIdentity() -> SecIdentity? {
+        guard let data = Data(base64Encoded: p12B64) else { return nil }
+        var out: CFArray?
+        guard SecPKCS12Import(data as CFData, [kSecImportExportPassphrase as String: p12Pass] as CFDictionary, &out) == errSecSuccess,
+              let list = out as? [[String: Any]] else { return nil }
+        for item in list {
+            if let any = item[kSecImportItemIdentity as String] { return (any as! SecIdentity) }
+        }
+        return nil
+    }
+
+    private static func identityForUse() -> SecIdentity? { importedIdentity() ?? embeddedIdentity() }
+
+    static func credential() -> URLCredential? {
+        if let c = cached { return c }
+        guard let identity = identityForUse() else { return nil }
+        var certRef: SecCertificate?
+        guard SecIdentityCopyCertificate(identity, &certRef) == errSecSuccess, let cert = certRef else { return nil }
+        cached = URLCredential(identity: identity, certificates: [cert], persistence: .none)
+        return cached
+    }
+
+    /// 签名敲门要用的证书 DER 与签名（私钥不出 App，只把签名发出去）
+    static func certDER() -> Data? {
+        guard let identity = identityForUse() else { return nil }
+        var certRef: SecCertificate?
+        guard SecIdentityCopyCertificate(identity, &certRef) == errSecSuccess, let cert = certRef else { return nil }
+        return SecCertificateCopyData(cert) as Data
+    }
+
+    static func sign(_ text: String) -> String? {
+        guard let identity = identityForUse() else { return nil }
+        var keyRef: SecKey?
+        guard SecIdentityCopyPrivateKey(identity, &keyRef) == errSecSuccess, let key = keyRef else { return nil }
+        var err: Unmanaged<CFError>?
+        guard let sig = SecKeyCreateSignature(key, .rsaSignatureMessagePKCS1v15SHA256,
+                                             Data(text.utf8) as CFData, &err) else { return nil }
+        return (sig as Data).base64EncodedString()
     }
 }
 
@@ -517,27 +604,65 @@ final class GwKnock: NSObject, URLSessionDataDelegate {
             DispatchQueue.main.async(execute: done)
             return
         }
-        knockAttempt(u, 2, done)
+        knockAttempt(u, 2) { [weak self] ok in
+            if ok {
+                DispatchQueue.main.async(execute: done)
+                return
+            }
+            // 握手里交不出客户端证书（iOS 常见）时，改走「签名敲门」：GET /n 取随机数 → 私钥签名 → POST /k
+            self?.signedKnock(u) { _ in
+                DispatchQueue.main.async(execute: done)
+            }
+        }
     }
 
-    /// 门铃只认客户端证书，握手偶尔会被中途掐断：同一地址再试一次再放行
-    private func knockAttempt(_ u: URL, _ left: Int, _ done: @escaping () -> Void) {
+    /// 门铃握手偶尔会被中途掐断：同一地址再试一次再换签名敲门
+    private func knockAttempt(_ u: URL, _ left: Int, _ done: @escaping (Bool) -> Void) {
         var req = URLRequest(url: u)
         req.timeoutInterval = 10
         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         let t = session.dataTask(with: req) { [weak self] _, resp, err in
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            if err != nil || code >= 400 {
-                if left > 1 {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                        self?.knockAttempt(u, left - 1, done)
-                    }
-                    return
+            let ok = (err == nil && code < 400)
+            if !ok && left > 1 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                    self?.knockAttempt(u, left - 1, done)
                 }
+                return
             }
-            DispatchQueue.main.async(execute: done)
+            done(ok)
         }
         t.resume()
+    }
+
+    /// 签名敲门：只用 HTTPS 传证书与签名，不依赖 TLS 握手上的客户端证书
+    private func signedKnock(_ door: URL, _ done: @escaping (Bool) -> Void) {
+        let base = door.absoluteString.hasSuffix("/") ? door.absoluteString : door.absoluteString + "/"
+        guard let nURL = URL(string: base + "n") else { done(false); return }
+        var r1 = URLRequest(url: nURL)
+        r1.timeoutInterval = 8
+        r1.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        session.dataTask(with: r1) { [weak self] data, _, err in
+            guard let self = self, err == nil, let d = data,
+                  let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
+                  let n = obj["n"] as? String,
+                  let certB64 = GwClientCert.certDER()?.base64EncodedString(),
+                  let sig = GwClientCert.sign(n),
+                  let kURL = URL(string: base + "k") else {
+                done(false)
+                return
+            }
+            var r2 = URLRequest(url: kURL)
+            r2.httpMethod = "POST"
+            r2.timeoutInterval = 8
+            r2.setValue(certB64, forHTTPHeaderField: "X-PV-C")
+            r2.setValue(sig, forHTTPHeaderField: "X-PV-S")
+            r2.setValue(n, forHTTPHeaderField: "X-PV-N")
+            self.session.dataTask(with: r2) { _, resp, e2 in
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                done(e2 == nil && code < 400)
+            }.resume()
+        }.resume()
     }
 
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
@@ -554,10 +679,12 @@ final class GwKnock: NSObject, URLSessionDataDelegate {
                         _ completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         let m = challenge.protectionSpace.authenticationMethod
         if m == NSURLAuthenticationMethodServerTrust, let tr = challenge.protectionSpace.serverTrust {
-            // 门铃用的是自签混淆证书：把内嵌的门铃证书设成唯一锚点，系统才会认这台服务器，
-            // 认了之后才会把客户端证书交出去（否则握手会卡在那里、门铃拿不到证书）
-            _ = GwServerCert.accept(tr)
-            completionHandler(.useCredential, URLCredential(trust: tr))
+            // 门铃现在是 Let's Encrypt 真证书：默认交系统信任；勾了钉扎才用内嵌门铃证书
+            if GwConfig.pinServerTrust(), GwServerCert.accept(tr) {
+                completionHandler(.useCredential, URLCredential(trust: tr))
+            } else {
+                completionHandler(.performDefaultHandling, nil)
+            }
             return
         }
         if m == NSURLAuthenticationMethodClientCertificate, let c = GwClientCert.credential() {
