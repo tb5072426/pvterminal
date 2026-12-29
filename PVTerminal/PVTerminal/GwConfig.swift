@@ -1,23 +1,24 @@
 import Foundation
 
-/// 网关地址与令牌配置（存在 UserDefaults，重装才丢）
+/// 网关地址与令牌配置（全部存在 UserDefaults，改地址/端口/证书都不用重新打包 App）
 enum GwConfig {
     static let keyLan = "gw.lan"
     static let keyWan = "gw.wan"
+    static let keyWanAlt = "gw.wanAlt"
+    static let keyDoorPort = "gw.doorPort"
     static let keyToken = "gw.tk"
     static let keyUseWan = "gw.useWan"
-
-    /// 外网首段（域名只有 A 记录，必走 IPv4；证书 SAN 里带这个域名）
-    static let host4 = "tb506.com"
-    /// 外网兜底（A + AAAA，实际走 IPv6）
-    static let host6 = "gw.tb506.com"
+    static let keyTrustPin = "gw.trustPin"
 
     static func registerDefaults() {
         UserDefaults.standard.register(defaults: [
             keyLan: "http://172.16.0.54:8899/",
             keyWan: "https://tb506.com:8443/",
+            keyWanAlt: "https://gw.tb506.com:8443/",
+            keyDoorPort: "56873",
             keyToken: "",
-            keyUseWan: false
+            keyUseWan: false,
+            keyTrustPin: false
         ])
     }
 
@@ -27,37 +28,50 @@ enum GwConfig {
 
     static func isWan() -> Bool { UserDefaults.standard.bool(forKey: keyUseWan) }
 
+    /// 固定内置门铃证书（旧版自签证书阶段用；现在门铃走 Let's Encrypt 真证书，默认系统信任）
+    static func pinServerTrust() -> Bool { UserDefaults.standard.bool(forKey: keyTrustPin) }
+
+    static func str(_ key: String) -> String {
+        (UserDefaults.standard.string(forKey: key) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// 另一个地址（内网↔外网）
     static func altURL() -> URL? { buildURL(wan: !isWan()) }
 
-    /// 外网首段：先用 IPv4
+    /// 外网首段：先用 IPv4（tb506.com 只有 A 记录）
     static func buildURL(wan: Bool? = nil) -> URL? {
-        let d = UserDefaults.standard
-        let useWan = wan ?? d.bool(forKey: keyUseWan)
-        var base = (useWan ? d.string(forKey: keyWan) : d.string(forKey: keyLan)) ?? ""
-        base = base.trimmingCharacters(in: .whitespacesAndNewlines)
-        if useWan, base.contains("tb506.com") {
-            return tokenized("https://" + host4 + ":8443/")
-        }
+        let useWan = wan ?? isWan()
+        var base = useWan ? str(keyWan) : str(keyLan)
         if base.isEmpty {
-            base = d.string(forKey: keyLan) ?? "http://172.16.0.54:8899/"
+            base = useWan ? str(keyWanAlt) : "http://172.16.0.54:8899/"
         }
+        if base.isEmpty { return nil }
         if !base.hasSuffix("/") { base += "/" }
         return tokenized(base)
     }
 
-    /// 外网兜底：IPv4 打不开时换 gw.tb506.com
+    /// 外网兜底：IPv4 打不开时换备用地址（默认 gw.tb506.com，带 AAAA 走 IPv6）
     static func wanV6URL() -> URL? {
-        tokenized("https://" + host6 + ":8443/")
+        var base = str(keyWanAlt)
+        if base.isEmpty { return nil }
+        if !base.hasSuffix("/") { base += "/" }
+        return tokenized(base)
     }
 
-    /// 敲门地址：IPv4 段走 tb506.com（只有 A），IPv6 段走 gw.tb506.com
+    static func doorPort() -> String {
+        let p = str(keyDoorPort)
+        return p.isEmpty ? "56873" : p
+    }
+
+    /// 敲门地址：首段用主外网地址的域名，兜底段用备用地址的域名；端口可在 App 里改
     static func doorURL(useV6: Bool) -> URL? {
-        URL(string: "https://" + (useV6 ? host6 : host4) + ":56873/")
+        let s = useV6 ? str(keyWanAlt) : str(keyWan)
+        guard let host = URL(string: s)?.host, !host.isEmpty else { return nil }
+        return URL(string: "https://" + host + ":" + doorPort() + "/")
     }
 
     private static func tokenized(_ base: String) -> URL? {
-        let tk = (UserDefaults.standard.string(forKey: keyToken) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let tk = str(keyToken)
         if !tk.isEmpty, var comp = URLComponents(string: base) {
             var items = comp.queryItems ?? []
             if !items.contains(where: { $0.name == "token" }) {
