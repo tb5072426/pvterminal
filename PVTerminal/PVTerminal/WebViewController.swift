@@ -412,15 +412,15 @@ final class GwClientCert {
 // 门铃服务器证书（自签 CN=local-gw，名字故意与 tb506.com 无关）：只认这一张
 enum GwServerCert {
     static let b64 = [
-        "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"
+        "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",
     ].joined()
 
     static var pinned: SecCertificate? {
@@ -442,5 +442,3 @@ enum GwServerCert {
         return true
     }
 }
-
-
