@@ -4,11 +4,19 @@ on:
   workflow_dispatch:
 
 jobs:
-  pub:
-    runs-on: ubuntu-latest
+  p15intel:
+    runs-on: macos-15-intel
     steps:
-      - run: uname -a; echo ubuntu-ok
-  p15:
-    runs-on: macos-15
+      - run: sw_vers
+  p14large:
+    runs-on: macos-14-large
+    steps:
+      - run: sw_vers
+  p15large:
+    runs-on: macos-15-large
+    steps:
+      - run: sw_vers
+  pmacos13:
+    runs-on: macos-13
     steps:
       - run: sw_vers
