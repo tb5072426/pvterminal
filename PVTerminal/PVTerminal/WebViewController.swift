@@ -1,5 +1,6 @@
 import UIKit
 import WebKit
+import UserNotifications
 
 /// 全屏 WebView 壳：webView 钉死 view 四边、不读安全区，
 /// 页面 window.innerHeight 等于整屏高度，底栏可真正贴到屏幕最底。
@@ -14,6 +15,7 @@ final class WebViewController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = .white
         setupWebView()
+        GwLocalNotifier.shared.requestAuth()
         installSettingsGesture()
         loadGateway()
     }
@@ -30,6 +32,7 @@ final class WebViewController: UIViewController {
         cfg.websiteDataStore = .default()
         cfg.preferences.javaScriptCanOpenWindowsAutomatically = true
         cfg.defaultWebpagePreferences.allowsContentJavaScript = true
+        cfg.userContentController.add(GwLocalNotifier.shared, name: "gwNotify")
 
         let web = WKWebView(frame: .zero, configuration: cfg)
         web.translatesAutoresizingMaskIntoConstraints = false
@@ -224,5 +227,53 @@ extension WebViewController: UIGestureRecognizerDelegate {
         // 两指长按不能抢页面自身的单指/滑动操作
         if gestureRecognizer.numberOfTouches == 2 { return false }
         return true
+    }
+}
+
+
+// MARK: - 页面通知转发为 iOS 本地通知
+
+/// 页面的通知中心检测到新告警时，通过 webkit.messageHandlers.gwNotify 传过来，
+/// 这里直接发成本地通知（免费签名账号拿不到 APNs，所以只在 App 前台时可靠）。
+final class GwLocalNotifier: NSObject, WKScriptMessageHandler, UNUserNotificationCenterDelegate {
+
+    static let shared = GwLocalNotifier()
+    private var asked = false
+
+    /// 启动时申请通知权限（只弹一次系统授权框）
+    func requestAuth() {
+        guard !asked else { return }
+        asked = true
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+    }
+
+    /// App 在前台时也要把通知显示成横幅
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                               willPresent notification: UNNotification,
+                               withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        if #available(iOS 14.0, *) {
+            completionHandler([.banner, .list, .sound])
+        } else {
+            completionHandler([.alert, .sound])
+        }
+    }
+
+    func userContentController(_ userContentController: WKUserContentController,
+                               didReceive message: WKScriptMessage) {
+        guard message.name == "gwNotify", let body = message.body as? [String: Any] else { return }
+        let title = (body["tt"] as? String) ?? "光伏网关通知"
+        let text = (body["tx"] as? String) ?? ""
+        if title.isEmpty && text.isEmpty { return }
+        let c = UNMutableNotificationContent()
+        c.title = title
+        c.body = text
+        c.sound = .default
+        c.threadIdentifier = "gwNotify"
+        let lv = (body["lv"] as? Int) ?? ((body["lv"] as? NSNumber)?.intValue ?? 0)
+        if lv >= 2, #available(iOS 15.0, *) {
+            c.interruptionLevel = .timeSensitive
+        }
+        let req = UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil)
+        UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
     }
 }
