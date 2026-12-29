@@ -1,0 +1,46 @@
+name: build-ios-ipa
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 选择 Xcode
+        run: |
+          ls /Applications | grep Xcode || true
+          sudo xcode-select -s /Applications/Xcode.app
+          xcodebuild -version
+
+      - name: 编译未签名 app
+        working-directory: PVTerminal
+        run: |
+          xcodebuild \
+            -project PVTerminal.xcodeproj \
+            -scheme PVTerminal \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/dd \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: 打包 ipa
+        working-directory: PVTerminal
+        run: |
+          mkdir -p build/Payload
+          cp -R build/dd/Build/Products/Release-iphoneos/PVTerminal.app build/Payload/
+          cd build
+          zip -qr PVTerminal-unsigned.ipa Payload
+          ls -lh PVTerminal-unsigned.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PVTerminal-unsigned
+          path: PVTerminal/build/PVTerminal-unsigned.ipa
