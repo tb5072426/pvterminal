@@ -7,10 +7,15 @@ enum GwConfig {
     static let keyToken = "gw.tk"
     static let keyUseWan = "gw.useWan"
 
+    /// 外网首段（域名只有 A 记录，必走 IPv4；证书 SAN 里带这个域名）
+    static let host4 = "tb506.com"
+    /// 外网兜底（A + AAAA，实际走 IPv6）
+    static let host6 = "gw.tb506.com"
+
     static func registerDefaults() {
         UserDefaults.standard.register(defaults: [
             keyLan: "http://172.16.0.54:8899/",
-            keyWan: "https://gw.tb506.com:8443/",
+            keyWan: "https://tb506.com:8443/",
             keyToken: "",
             keyUseWan: false
         ])
@@ -22,23 +27,37 @@ enum GwConfig {
 
     static func isWan() -> Bool { UserDefaults.standard.bool(forKey: keyUseWan) }
 
-    /// 另一个地址（内网↔外网）：一个连不上时自动换另一个再试
+    /// 另一个地址（内网↔外网）
     static func altURL() -> URL? { buildURL(wan: !isWan()) }
 
-    /// 页面地址。外网固定从 8443 出（证书是真的、系统信任，壳里能正常显示）
+    /// 外网首段：先用 IPv4
     static func buildURL(wan: Bool? = nil) -> URL? {
         let d = UserDefaults.standard
         let useWan = wan ?? d.bool(forKey: keyUseWan)
         var base = (useWan ? d.string(forKey: keyWan) : d.string(forKey: keyLan)) ?? ""
         base = base.trimmingCharacters(in: .whitespacesAndNewlines)
-        if useWan, base.contains("gw.tb506.com") {
-            base = "https://gw.tb506.com:8443/"
+        if useWan, base.contains("tb506.com") {
+            return tokenized("https://" + host4 + ":8443/")
         }
         if base.isEmpty {
             base = d.string(forKey: keyLan) ?? "http://172.16.0.54:8899/"
         }
         if !base.hasSuffix("/") { base += "/" }
-        let tk = (d.string(forKey: keyToken) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return tokenized(base)
+    }
+
+    /// 外网兜底：IPv4 打不开时换 gw.tb506.com
+    static func wanV6URL() -> URL? {
+        tokenized("https://" + host6 + ":8443/")
+    }
+
+    /// 敲门地址：IPv4 段走 tb506.com（只有 A），IPv6 段走 gw.tb506.com
+    static func doorURL(useV6: Bool) -> URL? {
+        URL(string: "https://" + (useV6 ? host6 : host4) + ":56873/")
+    }
+
+    private static func tokenized(_ base: String) -> URL? {
+        let tk = (UserDefaults.standard.string(forKey: keyToken) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if !tk.isEmpty, var comp = URLComponents(string: base) {
             var items = comp.queryItems ?? []
             if !items.contains(where: { $0.name == "token" }) {
@@ -48,16 +67,5 @@ enum GwConfig {
             return comp.url
         }
         return URL(string: base)
-    }
-
-    /// 门铃地址：外网只敲门用，任何服务器证书都无所谓（敲门是让网关临时放开 8443）
-    static func doorURL() -> URL? {
-        var comp = URLComponents(string: "https://gw.tb506.com:56873/")
-        let d = UserDefaults.standard
-        if let wan = d.string(forKey: keyWan), let u = URLComponents(string: wan), let h = u.host, !h.isEmpty {
-            comp?.host = h
-            if h == "gw.tb506.com" { comp?.port = 56873 }
-        }
-        return comp?.url
     }
 }
