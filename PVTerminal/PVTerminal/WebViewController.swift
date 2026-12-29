@@ -18,6 +18,10 @@ final class WebViewController: UIViewController {
     private var triedAlt = false
     /// 外网第几段：0 = IPv4（tb506.com），1 = IPv6 兜底（gw.tb506.com）
     private var wanStage = 0
+    /// 当前这一段是否已经补敲过一次门
+    private var wanKnockRetried = false
+    /// 本次是在蜂窝网络下打开的（外网失败也别再切内网地址）
+    private var onCellular = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -99,11 +103,15 @@ final class WebViewController: UIViewController {
     func loadGateway() {
         triedAlt = false
         wanStage = 0
+        wanKnockRetried = false
         // 先用网络类型判地址：光靠流量就是外网，别再去试内网地址等超时
         DispatchQueue.global(qos: .userInitiated).async {
             let cellular = NetCheck.isCellular()
             DispatchQueue.main.async { [weak self] in
-                if cellular { GwConfig.setUseWan(true) }
+                if cellular {
+                    GwConfig.setUseWan(true)
+                    self?.onCellular = true
+                }
                 self?.beginLoad()
             }
         }
@@ -133,7 +141,7 @@ final class WebViewController: UIViewController {
     private func startLoad(_ url: URL) {
         var req = URLRequest(url: url)
         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        req.timeoutInterval = 12
+        req.timeoutInterval = GwConfig.isWan() ? 9 : 12
         removeErrorView()
         lastLoadFailed = false
         webView.load(req)
@@ -141,6 +149,7 @@ final class WebViewController: UIViewController {
 
     /// 连不上就自动换另一个地址（在家用内网、在外面用外网，一个不通换另一个），换过一次才算真失败。
     /// 换了就记住这次能用的是哪个，下次打开直接用。
+    /// 用蜂窝时就别往内网地址换：外网都打不通，内网地址在户外必然也是超时。
     private func switchToAltIfPossible(_ error: Error) -> Bool {
         let ns = error as NSError
         guard ns.domain == NSURLErrorDomain else { return false }
@@ -149,20 +158,31 @@ final class WebViewController: UIViewController {
                          NSURLErrorDNSLookupFailed, NSURLErrorSecureConnectionFailed,
                          NSURLErrorClientCertificateRequired]
         guard retryable.contains(ns.code) else { return false }
+        if onCellular && GwConfig.isWan() { return false }
         guard !triedAlt, GwConfig.altURL() != nil else { return false }
         triedAlt = true
         GwConfig.setUseWan(!GwConfig.isWan())
         wanStage = 0
+        wanKnockRetried = false
         beginLoad()
         return true
     }
 
-    /// 外网首段（IPv4）失败 → 换 IPv6 兜底再试一次；IPv6 也失败就不再重试，交给调用方兜底
+    /// 外网失败：先在同一段重敲一次门（门只开 30 分钟，可能是门没敲开）；还不行 IPv4 → IPv6
     private func advanceWanStage() -> Bool {
-        guard GwConfig.isWan(), wanStage == 0 else { return false }
-        wanStage = 1
-        loadWanStage()
-        return true
+        guard GwConfig.isWan() else { return false }
+        if wanStage == 0 {
+            if !wanKnockRetried {
+                wanKnockRetried = true
+                loadWanStage()
+                return true
+            }
+            wanStage = 1
+            wanKnockRetried = false
+            loadWanStage()
+            return true
+        }
+        return false
     }
 
     func refreshIfNeeded() {
@@ -497,10 +517,24 @@ final class GwKnock: NSObject, URLSessionDataDelegate {
             DispatchQueue.main.async(execute: done)
             return
         }
+        knockAttempt(u, 2, done)
+    }
+
+    /// 门铃只认客户端证书，握手偶尔会被中途掐断：同一地址再试一次再放行
+    private func knockAttempt(_ u: URL, _ left: Int, _ done: @escaping () -> Void) {
         var req = URLRequest(url: u)
-        req.timeoutInterval = 8
+        req.timeoutInterval = 10
         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        let t = session.dataTask(with: req) { _, _, _ in
+        let t = session.dataTask(with: req) { [weak self] _, resp, err in
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if err != nil || code >= 400 {
+                if left > 1 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                        self?.knockAttempt(u, left - 1, done)
+                    }
+                    return
+                }
+            }
             DispatchQueue.main.async(execute: done)
         }
         t.resume()
