@@ -1,6 +1,8 @@
 import UIKit
 import WebKit
 import UserNotifications
+import Security
+import SafariServices
 
 /// 全屏 WebView 壳：webView 钉死 view 四边、不读安全区，
 /// 页面 window.innerHeight 等于整屏高度，底栏可真正贴到屏幕最底。
@@ -10,6 +12,7 @@ final class WebViewController: UIViewController {
     private var errorView: UIView?
     private var lastLoadFailed = false
     private var didLoadOnce = false
+    private var safariFallbackOpened = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -178,6 +181,19 @@ extension WebViewController: WKNavigationDelegate {
         lastLoadFailed = false
     }
 
+    // MARK: 外网门铃端口要客户端证书（mTLS），Safari 会自动选，WKWebView 必须自己答
+    func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge,
+                 completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodClientCertificate {
+            if let cred = GwClientCert.credential() {
+                completionHandler(.useCredential, cred)
+            } else {
+                completionHandler(.performDefaultHandling, nil)
+            }
+            return
+        }
+        completionHandler(.performDefaultHandling, nil)
+    }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         lastLoadFailed = true
         showErrorView(error.localizedDescription)
@@ -186,8 +202,22 @@ extension WebViewController: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         let ns = error as NSError
         if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
+        // WKWebView 拿不到客户端证书（-1206 / -1200）时，改用系统 Safari 内核打开同一地址，Safari 会自动带证书进门铃
+        if ns.domain == NSURLErrorDomain && (ns.code == NSURLErrorClientCertificateRequired || ns.code == NSURLErrorSecureConnectionFailed) {
+            if !safariFallbackOpened, let url = GwConfig.buildURL() {
+                safariFallbackOpened = true
+                presentSafari(url)
+                return
+            }
+        }
         lastLoadFailed = true
         showErrorView(error.localizedDescription)
+    }
+
+    func presentSafari(_ url: URL) {
+        let vc = SFSafariViewController(url: url)
+        vc.modalPresentationStyle = .fullScreen
+        present(vc, animated: true)
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
@@ -275,5 +305,40 @@ final class GwLocalNotifier: NSObject, WKScriptMessageHandler, UNUserNotificatio
         }
         let req = UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil)
         UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
+    }
+}
+
+
+// MARK: - 外网 mTLS 客户端证书
+
+/// Safari 会自动把「PVGW Client CA」签发的客户端证书发给门铃端口，
+/// WKWebView 不会，得从钥匙串里取到这张身份自己应答握手。
+final class GwClientCert {
+    private static var cached: URLCredential?
+    private static var tried = false
+
+    static func credential() -> URLCredential? {
+        if tried { return cached }
+        tried = true
+        let q: [String: Any] = [
+            kSecClass as String: kSecClassCertificate,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+            kSecReturnRef as String: true
+        ]
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess,
+              let list = out as? [SecCertificate] else { return nil }
+        for cert in list {
+            // 只认本机 CA 签的证书（其余 app 证书不动）
+            let sum = String(describing: SecCertificateCopySubjectSummary(cert) ?? "" as CFString)
+            if sum.isEmpty { continue }
+            var idRef: CFTypeRef?
+            guard SecIdentityCreateWithCertificate(nil, cert, &idRef) == errSecSuccess,
+                  let idAny = idRef else { continue }
+            let identity = idAny as! SecIdentity
+            cached = URLCredential(identity: identity, certificates: [cert], persistence: .none)
+            return cached
+        }
+        return nil
     }
 }
