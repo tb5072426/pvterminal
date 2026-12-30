@@ -46,6 +46,12 @@ final class WebViewController: UIViewController {
         cfg.defaultWebpagePreferences.allowsContentJavaScript = true
         cfg.userContentController.add(GwLocalNotifier.shared, name: "gwNotify")
 
+        /* UA 末尾带上 App 版本，网页里就能显示「手机上装的是哪一版」：
+           Mozilla/5.0 (iPhone…) Mobile/15E148 PVTerminal/1.3(build 13) */
+        let appShort = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0"
+        let appBuild = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0"
+        cfg.applicationNameForUserAgent = "Mobile/15E148 PVTerminal/" + appShort + "(build " + appBuild + ")"
+
         let web = WKWebView(frame: .zero, configuration: cfg)
         web.translatesAutoresizingMaskIntoConstraints = false
         web.navigationDelegate = self
