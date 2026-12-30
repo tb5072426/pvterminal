@@ -58,6 +58,22 @@ final class SettingsViewController: UIViewController {
         tip.numberOfLines = 0
         stack.addArrangedSubview(tip)
 
+        // 版本号放在最上面，一眼能看到：直接读包内 Info.plist，每次改动都跑 bump_version.sh
+        let vShort = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0"
+        let vBuild = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0"
+        let verBox = UILabel()
+        verBox.text = "终端版本号 " + vShort + "（build " + vBuild + "）"
+        verBox.font = .preferredFont(forTextStyle: .subheadline)
+        verBox.textColor = .label
+        verBox.textAlignment = .center
+        verBox.numberOfLines = 0
+        verBox.backgroundColor = .secondarySystemGroupedBackground
+        verBox.layer.cornerRadius = 8
+        verBox.layer.masksToBounds = true
+        verBox.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        stack.addArrangedSubview(verBox)
+        stack.addArrangedSubview(space(4))
+
         stack.addArrangedSubview(caption("优先使用哪条线路"))
         netSegment.selectedSegmentIndex = UserDefaults.standard.bool(forKey: GwConfig.keyUseWan) ? 1 : 0
         stack.addArrangedSubview(netSegment)
@@ -115,16 +131,6 @@ final class SettingsViewController: UIViewController {
         clearBtn.setTitle("清除网页缓存（解决页面旧版本）", for: .normal)
         clearBtn.addTarget(self, action: #selector(clearCache), for: .touchUpInside)
         stack.addArrangedSubview(clearBtn)
-
-        let ver = UILabel()
-        /* 版本号直接读包内 Info.plist：每次改动都先跑 bump_version.sh（小版本 +0.1、build +1），
-           这样设置页上一眼就能确认手机上装的是哪一次改动。 */
-        let vShort = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
-        let vBuild = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
-        ver.text = "终端版本号 " + vShort + "（build " + vBuild + "）"
-        ver.font = .preferredFont(forTextStyle: .caption2)
-        ver.textColor = .tertiaryLabel
-        stack.addArrangedSubview(ver)
     }
 
     private func field(_ f: UITextField, _ ph: String, _ kb: UIKeyboardType) -> UITextField {
