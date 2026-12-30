@@ -7,7 +7,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         GwConfig.registerDefaults()
-        print("PVB11")
+        print("PVBUILD-MARKER-v11-DIAGNOSTIC-LONG-STRING-CHECK")
         UNUserNotificationCenter.current().delegate = GwLocalNotifier.shared
         GwLocalNotifier.shared.requestAuth()
         return true
