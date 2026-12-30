@@ -117,7 +117,11 @@ final class SettingsViewController: UIViewController {
         stack.addArrangedSubview(clearBtn)
 
         let ver = UILabel()
-        ver.text = "终端版本号 " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0")
+        /* 版本号直接读包内 Info.plist：每次改动都先跑 bump_version.sh（小版本 +0.1、build +1），
+           这样设置页上一眼就能确认手机上装的是哪一次改动。 */
+        let vShort = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+        let vBuild = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
+        ver.text = "终端版本号 " + vShort + "（build " + vBuild + "）"
         ver.font = .preferredFont(forTextStyle: .caption2)
         ver.textColor = .tertiaryLabel
         stack.addArrangedSubview(ver)
