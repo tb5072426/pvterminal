@@ -40,6 +40,9 @@ jobs:
           echo "--- 产物里的字符串计数 ---"
           strings build/dd/Build/Products/Release-iphoneos/PVTerminal.app/PVTerminal | grep -c "CFBundleVersion" || true
           strings build/dd/Build/Products/Release-iphoneos/PVTerminal.app/PVTerminal | grep -c "build " || true
+          mkdir -p build/pack
+          cp PVTerminal/SettingsViewController.swift build/pack/SettingsViewController.compiled.swift
+          md5 PVTerminal/SettingsViewController.swift
 
       - name: 打包 ipa
         working-directory: PVTerminal
@@ -53,4 +56,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: PVTerminal-unsigned
-          path: PVTerminal/build/PVTerminal-unsigned.ipa
+          path: |
+            PVTerminal/build/PVTerminal-unsigned.ipa
+            PVTerminal/build/pack/SettingsViewController.compiled.swift
