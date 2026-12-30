@@ -31,6 +31,16 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             build
 
+      - name: 校验源码与产物版本号字符串
+        working-directory: PVTerminal
+        run: |
+          echo "--- 源码第 124 行 ---"
+          sed -n '124p' PVTerminal/SettingsViewController.swift
+          shasum -a 256 PVTerminal/SettingsViewController.swift
+          echo "--- 产物里的字符串计数 ---"
+          strings build/dd/Build/Products/Release-iphoneos/PVTerminal.app/PVTerminal | grep -c "CFBundleVersion" || true
+          strings build/dd/Build/Products/Release-iphoneos/PVTerminal.app/PVTerminal | grep -c "build " || true
+
       - name: 打包 ipa
         working-directory: PVTerminal
         run: |
