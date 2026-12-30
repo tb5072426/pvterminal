@@ -31,18 +31,11 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             build
 
-      - name: 校验源码与产物版本号字符串
+      - name: 核对版本号
         working-directory: PVTerminal
         run: |
-          echo "--- 源码第 124 行 ---"
-          sed -n '124p' PVTerminal/SettingsViewController.swift
-          shasum -a 256 PVTerminal/SettingsViewController.swift
-          echo "--- 产物里的字符串计数 ---"
-          strings build/dd/Build/Products/Release-iphoneos/PVTerminal.app/PVTerminal | grep -c "CFBundleVersion" || true
-          strings build/dd/Build/Products/Release-iphoneos/PVTerminal.app/PVTerminal | grep -c "build " || true
-          mkdir -p build/pack
-          cp PVTerminal/SettingsViewController.swift build/pack/SettingsViewController.compiled.swift
-          md5 PVTerminal/SettingsViewController.swift
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" build/dd/Build/Products/Release-iphoneos/PVTerminal.app/Info.plist
+          /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" build/dd/Build/Products/Release-iphoneos/PVTerminal.app/Info.plist
 
       - name: 打包 ipa
         working-directory: PVTerminal
@@ -56,6 +49,4 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: PVTerminal-unsigned
-          path: |
-            PVTerminal/build/PVTerminal-unsigned.ipa
-            PVTerminal/build/pack/SettingsViewController.compiled.swift
+          path: PVTerminal/build/PVTerminal-unsigned.ipa
